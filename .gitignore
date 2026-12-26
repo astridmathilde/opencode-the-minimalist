@@ -1,0 +1,5 @@
+src/
+artifacts/
+.tmp/
+.tmux/
+.DS_Store

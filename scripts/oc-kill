@@ -1,0 +1,105 @@
+#!/usr/bin/env node
+// oc-kill — stop the sandboxed opencode server started by `oc`.
+
+const { execFileSync } = require("node:child_process")
+const fs = require("node:fs")
+const os = require("node:os")
+const path = require("node:path")
+
+const STATE_FILE = path.join(os.homedir(), ".local/state/opencode/sandbox.env")
+const PORT = 4096
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function readEnvFile(file) {
+  const values = {}
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/)
+    if (!match) continue
+    let value = match[2].trim()
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1)
+    }
+    values[match[1]] = value
+  }
+  return values
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error && error.code === "EPERM"
+  }
+}
+
+function listeningPids(port) {
+  try {
+    const out = execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+    return [
+      ...new Set(
+        out
+          .split("\n")
+          .map((line) => Number(line.trim()))
+          .filter((pid) => Number.isInteger(pid) && pid > 0),
+      ),
+    ].sort((a, b) => a - b)
+  } catch {
+    return []
+  }
+}
+
+async function main() {
+  if (!fs.existsSync(STATE_FILE)) {
+    console.error(`oc-kill: no state file at ${STATE_FILE} — nothing to do`)
+    process.exit(0)
+  }
+
+  const state = readEnvFile(STATE_FILE)
+  const pid = Number(state.OC_PID)
+
+  if (Number.isInteger(pid) && pid > 0) {
+    if (pidAlive(pid)) {
+      console.error(`oc-kill: stopping cplt wrapper (pid ${pid})`)
+      try {
+        process.kill(pid, "SIGTERM")
+      } catch {
+        // already gone
+      }
+      for (let attempt = 0; attempt < 5; attempt++) {
+        if (!pidAlive(pid)) break
+        await sleep(500)
+      }
+      if (pidAlive(pid)) {
+        try {
+          process.kill(pid, "SIGKILL")
+        } catch {
+          // already gone
+        }
+      }
+    } else {
+      console.error(`oc-kill: pid ${pid} not running`)
+    }
+  }
+
+  const stray = listeningPids(PORT)
+  if (stray.length > 0) {
+    console.error(`oc-kill: killing stray listener(s) on :${PORT} → ${stray.join(" ")}`)
+    for (const strayPid of stray) {
+      try {
+        process.kill(strayPid, "SIGTERM")
+      } catch {
+        // already gone
+      }
+    }
+  }
+
+  fs.rmSync(STATE_FILE, { force: true })
+  console.error("oc-kill: done")
+}
+
+main()

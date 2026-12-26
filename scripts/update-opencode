@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# update-opencode — update the custom OpenCode install and cplt safely.
+#
+# - Manual, idempotent, runs from the host shell (never inside cplt).
+# - Only installs stable releases published at least 24 hours ago
+#   (supply-chain delay). Ignores prereleases/drafts.
+# - opencode: official upstream binary + smoke gates + timestamped backup +
+#   atomic install + auto-rollback.
+# - cplt: same 24h hold, SHA256-verified release binary.
+set -euo pipefail
+
+if [ -n "${__CPLT_WRAPPED:-}" ]; then
+  echo "✗ update-opencode must be run from the host shell, not inside cplt." >&2
+  exit 1
+fi
+
+OPENCODE_TARGET="${HOME}/.opencode/bin/opencode"
+OPENCODE_REPO="anomalyco/opencode"
+CPLT_REPO="navikt/cplt"
+CPLT_TARGET="$(command -v cplt 2>/dev/null || echo "${HOME}/.local/bin/cplt")"
+OPS_HOME="${HOME}/local/opencode-tui-dev"
+SMOKE="${OPS_HOME}/scripts/smoke-test.sh"
+MIN_AGE_SECONDS=$((24 * 60 * 60))
+STAMP="$(date +%Y%m%d-%H%M%S)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/update-opencode.XXXXXX")"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT
+
+say() { printf '\n▶ %s\n' "$*"; }
+warn() { printf '⚠ %s\n' "$*" >&2; }
+
+command -v python3 >/dev/null || { echo "✗ python3 required" >&2; exit 1; }
+command -v curl >/dev/null || { echo "✗ curl required" >&2; exit 1; }
+command -v shasum >/dev/null || { echo "✗ shasum required" >&2; exit 1; }
+[ -x "$SMOKE" ] || { echo "✗ smoke test missing: $SMOKE" >&2; exit 1; }
+
+# Select the newest stable release matching a tag regex that is at least 24h old.
+# Prints: tag<TAB>version<TAB>published_at<TAB>assets-json
+select_release() {
+  local repo="$1" pattern="$2" out="$3"
+  curl -fsSL "https://api.github.com/repos/${repo}/releases?per_page=50" -o "$TMP/releases.json"
+  python3 - "$TMP/releases.json" "$pattern" "$MIN_AGE_SECONDS" > "$out" <<'PY'
+import json, re, sys, time, calendar
+path, pattern, min_age = sys.argv[1], re.compile(sys.argv[2]), int(sys.argv[3])
+releases = json.load(open(path))
+now = time.time()
+eligible = []
+for r in releases:
+    if r.get("draft") or r.get("prerelease"):
+        continue
+    tag = r.get("tag_name") or ""
+    if not pattern.match(tag):
+        continue
+    pub = r.get("published_at") or r.get("created_at")
+    if not pub:
+        continue
+    try:
+        ts = calendar.timegm(time.strptime(pub[:19], "%Y-%m-%dT%H:%M:%S"))
+    except Exception:
+        continue
+    if now - ts < min_age:
+        continue
+    version = tag[1:] if tag.startswith("v") else tag
+    version = version[len("cplt/"):] if version.startswith("cplt/") else version
+    eligible.append((ts, tag, version, pub, r))
+eligible.sort(key=lambda x: x[0], reverse=True)
+if not eligible:
+    sys.exit(0)
+ts, tag, version, pub, r = eligible[0]
+assets = r.get("assets") or []
+print("\t".join([tag, version, pub, json.dumps([
+    {"name": a.get("name"), "url": a.get("browser_download_url"), "digest": a.get("digest")}
+    for a in assets
+])]))
+PY
+}
+
+download_verified() {
+  local url="$1" dest="$2" expected="$3"
+  curl -fsSL "$url" -o "$dest"
+  local actual
+  actual="$(shasum -a 256 "$dest" | awk '{print $1}')"
+  if [ -z "$expected" ]; then
+    echo "✗ no checksum available for $(basename "$dest")" >&2
+    exit 1
+  fi
+  if [ "$actual" != "$expected" ]; then
+    echo "✗ checksum mismatch for $(basename "$dest"): expected $expected got $actual" >&2
+    exit 1
+  fi
+}
+
+smoke_gate() {
+  local bin="$1"
+  echo "  boot gate..."
+  SMOKE_UIDIR="$TMP/smoke-boot" "$SMOKE" "$bin" || return 1
+  echo "  prompt gate..."
+  SMOKE_UIDIR="$TMP/smoke-prompt" "$SMOKE" "$bin" --prompt || return 1
+}
+
+backup_and_install() {
+  local candidate="$1" target="$2" label="$3"
+  local backup="${target}.bak-${STAMP}"
+  if [ -f "$target" ]; then
+    cp "$target" "$backup"
+    echo "  backup: $backup"
+  fi
+  rm -f "$target"
+  cp "$candidate" "$target"
+  chmod +x "$target"
+  xattr -c "$target"
+  echo "  installed: $target (${label})"
+  if ! smoke_gate "$target"; then
+    echo "✗ installed binary failed smoke gates — rolling back" >&2
+    if [ -f "$backup" ]; then
+      rm -f "$target"
+      cp "$backup" "$target"
+      chmod +x "$target"
+      xattr -c "$target"
+      echo "↩ rolled back to $backup" >&2
+    fi
+    return 1
+  fi
+  return 0
+}
+
+version_ge() {
+  python3 - "$1" "$2" <<'PY'
+import re, sys
+def parse(v):
+    m = re.search(r'(\d+)\.(\d+)\.(\d+)', v)
+    if not m: return (0,0,0)
+    return tuple(int(x) for x in m.groups())
+sys.exit(0 if parse(sys.argv[1]) >= parse(sys.argv[2]) else 1)
+PY
+}
+
+asset_and_sum() {
+  local assets_json="$1" name="$2" sums_url="$3"
+  local url digest sum
+  read -r url digest < <(python3 - "$assets_json" "$name" <<'PY'
+import json, sys
+for a in json.loads(sys.argv[1]):
+    if a.get("name") == sys.argv[2]:
+        d = (a.get("digest") or "")
+        if d.startswith("sha256:"): d = d[len("sha256:"):]
+        print(a.get("url") or "", d)
+        break
+PY
+)
+  if [ -z "${url:-}" ]; then
+    echo "✗ asset ${name} not found" >&2
+    exit 1
+  fi
+  if curl -fsSL "$sums_url" -o "$TMP/SHA256SUMS" 2>/dev/null; then
+    sum="$(awk -v f="$name" '$2==f {print $1}' "$TMP/SHA256SUMS" | head -1)"
+    [ -n "$sum" ] && digest="$sum"
+  fi
+  printf '%s\t%s\n' "$url" "$digest"
+}
+
+# ---------- OpenCode ----------
+say "Checking OpenCode releases (24h hold)"
+select_release "$OPENCODE_REPO" '^v[0-9]+\.[0-9]+\.[0-9]+$' "$TMP/oc-release"
+if [ ! -s "$TMP/oc-release" ]; then
+  warn "No stable OpenCode release older than 24h found; skipping."
+else
+  IFS=$'\t' read -r OC_TAG OC_VER OC_PUB OC_ASSETS <<< "$(cat "$TMP/oc-release")"
+  CUR_VER="$("$OPENCODE_TARGET" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+  echo "  installed: ${CUR_VER:-unknown} · eligible: ${OC_TAG} (${OC_PUB})"
+  if [ -n "$CUR_VER" ] && version_ge "$CUR_VER" "$OC_VER"; then
+    echo "  ✓ OpenCode up to date"
+  else
+    ARCH="$(uname -m)"
+    [ "$ARCH" = "arm64" ] || { echo "✗ unsupported arch: $ARCH" >&2; exit 1; }
+    ASSET_NAME="opencode-darwin-arm64.zip"
+    SUMS_URL="https://github.com/${OPENCODE_REPO}/releases/download/${OC_TAG}/SHA256SUMS"
+    ASSET_URL="$(asset_and_sum "$OC_ASSETS" "$ASSET_NAME" "$SUMS_URL" | cut -f1)"
+    ASSET_DIGEST="$(asset_and_sum "$OC_ASSETS" "$ASSET_NAME" "$SUMS_URL" | cut -f2)"
+    echo "  downloading ${OC_TAG} ${ASSET_NAME}..."
+    download_verified "$ASSET_URL" "$TMP/opencode.zip" "$ASSET_DIGEST"
+    rm -rf "$TMP/oc-extract"; mkdir -p "$TMP/oc-extract"
+    unzip -oq "$TMP/opencode.zip" -d "$TMP/oc-extract"
+    CAND="$TMP/oc-extract/opencode"
+    [ -x "$CAND" ] || { echo "✗ extracted binary missing" >&2; exit 1; }
+    GOT="$("$CAND" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+    [ "$GOT" = "$OC_VER" ] || { echo "✗ version mismatch: expected $OC_VER got $GOT" >&2; exit 1; }
+    echo "  candidate smoke + prompt gate..."
+    smoke_gate "$CAND" || { echo "✗ candidate failed smoke gates — not installing" >&2; exit 1; }
+    backup_and_install "$CAND" "$OPENCODE_TARGET" "$OC_TAG" || exit 1
+    cp "$CAND" "$OPS_HOME/artifacts/opencode-candidate"
+    chmod +x "$OPS_HOME/artifacts/opencode-candidate"
+    if [ -x "${HOME}/.local/bin/oc-kill" ] && [ -f "${HOME}/.local/state/opencode/sandbox.env" ]; then
+      echo "  stopping running oc server so it picks up the new binary..."
+      "${HOME}/.local/bin/oc-kill" || true
+    fi
+    echo "  ✓ OpenCode updated to ${OC_TAG}"
+  fi
+fi
+
+# ---------- cplt ----------
+say "Checking cplt releases (24h hold)"
+select_release "$CPLT_REPO" '^(cplt/)?[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}-[0-9a-f]+$' "$TMP/cplt-release"
+if [ ! -s "$TMP/cplt-release" ]; then
+  warn "No stable cplt release older than 24h found; skipping."
+else
+  IFS=$'\t' read -r CPLT_TAG CPLT_VER CPLT_PUB CPLT_ASSETS <<< "$(cat "$TMP/cplt-release")"
+  CUR_CPLT="$("$CPLT_TARGET" --version 2>/dev/null | awk '{print $2}' || true)"
+  echo "  installed: ${CUR_CPLT:-unknown} · eligible: ${CPLT_TAG} (${CPLT_PUB})"
+  if [ -n "$CUR_CPLT" ] && [ "$CUR_CPLT" = "$CPLT_VER" ]; then
+    echo "  ✓ cplt up to date"
+  elif [ -n "$CUR_CPLT" ] && [[ ! "$CPLT_VER" > "$CUR_CPLT" ]]; then
+    echo "  ✓ cplt not older than installed"
+  else
+    ASSET_NAME="cplt-aarch64-apple-darwin.tar.gz"
+    SUMS_URL="https://github.com/${CPLT_REPO}/releases/download/${CPLT_TAG}/SHA256SUMS"
+    ASSET_URL="$(asset_and_sum "$CPLT_ASSETS" "$ASSET_NAME" "$SUMS_URL" | cut -f1)"
+    ASSET_DIGEST="$(asset_and_sum "$CPLT_ASSETS" "$ASSET_NAME" "$SUMS_URL" | cut -f2)"
+    echo "  downloading cplt ${CPLT_TAG}..."
+    download_verified "$ASSET_URL" "$TMP/cplt.tar.gz" "$ASSET_DIGEST"
+    rm -rf "$TMP/cplt-extract"; mkdir -p "$TMP/cplt-extract"
+    tar xzf "$TMP/cplt.tar.gz" -C "$TMP/cplt-extract"
+    CAND="$TMP/cplt-extract/cplt"
+    [ -x "$CAND" ] || { echo "✗ extracted cplt binary missing" >&2; exit 1; }
+    GOT="$("$CAND" --version 2>/dev/null | awk '{print $2}' || true)"
+    [ "$GOT" = "$CPLT_VER" ] || { echo "✗ cplt version mismatch: expected $CPLT_VER got $GOT" >&2; exit 1; }
+    if [ -f "$CPLT_TARGET" ]; then cp "$CPLT_TARGET" "${CPLT_TARGET}.bak-${STAMP}"; fi
+    rm -f "$CPLT_TARGET"
+    cp "$CAND" "$CPLT_TARGET"
+    chmod +x "$CPLT_TARGET"
+    xattr -c "$CPLT_TARGET"
+    echo "  ✓ cplt updated to ${CPLT_TAG}"
+  fi
+fi
+
+say "Done"
