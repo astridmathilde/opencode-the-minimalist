@@ -7,6 +7,13 @@ A clean, monochrome OpenCode v2 theme + companion TUI plugin.
 
 Built and tested against OpenCode **v2.6.7**.
 
+## Screenshots
+
+| | Dark | Light |
+| --- | --- | --- |
+| Home | ![Home screen in dark mode](screenshots/dark-greeting.png) | ![Home screen in light mode](screenshots/light-greeting.png) |
+| Chat | ![Chat session in dark mode](screenshots/dark-chat.png) | ![Chat session in light mode](screenshots/light-chat.png) |
+
 ## What's included
 
 ### Theme — The Minimalist
