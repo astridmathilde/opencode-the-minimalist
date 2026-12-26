@@ -67,13 +67,29 @@ Edit `package/plugins/the-minimalist-addon/tui.tsx` near the top:
 const NAME = "Astrid"
 const EMOJIS = ["🦄", "💜", "👋"]
 const DIPLOMA_CHANCE = 0.25
+
+const BUCKETS: { from: number; to: number; lines: string[] }[] = [
+  { from: 5, to: 9, lines: ["Good morning", "Rise and shine", "Fresh day, fresh terminal"] },
+  { from: 9, to: 12, lines: ["Morning power hours", "Go get 'em", "Focused mode: activated"] },
+  { from: 12, to: 14, lines: ["Midday checkpoint", "Hope you remembered lunch"] },
+  { from: 14, to: 18, lines: ["Good afternoon", "Afternoon momentum", "Still going strong"] },
+  { from: 18, to: 22, lines: ["Good evening", "Evening coding session", "Golden hour, golden code"] },
+  { from: 22, to: 24, lines: ["Night owl detected", "Burning the midnight code"] },
+  { from: 0, to: 5, lines: ["The terminal never sleeps", "Late night thoughts, late night code"] },
+]
+
+const DIPLOMA = [
+  "How's the diploma project going?",
+  "Diploma check-in: magic or chaos today?",
+  "Any diploma breakthroughs yet?",
+]
 ```
 
-- **`NAME`** — name appended to time-of-day greetings.
-- **`EMOJIS`** — one is picked at random to start each greeting.
-- **`BUCKETS`** — time ranges (`from`–`to` in 24h hours) and their greeting lines.
-- **`DIPLOMA`** — the alternate greeting lines.
-- **`DIPLOMA_CHANCE`** — probability (`0`–`1`) of showing a `DIPLOMA` line instead of a time-of-day line.
+- **`NAME`** — name appended to the time-of-day greetings (not to `DIPLOMA` lines).
+- **`EMOJIS`** — one is picked at random to start each greeting, for both time-of-day and `DIPLOMA` lines.
+- **`BUCKETS`** — time ranges (`from`–`to` in 24h hours) and their greeting lines. Add, remove, or reword lines in any bucket's `lines` array.
+- **`DIPLOMA`** — array of alternate greeting texts (shown without `NAME`). Add, remove, or edit the strings in this array to change the diploma greetings.
+- **`DIPLOMA_CHANCE`** — probability (`0`–`1`) of showing a random `DIPLOMA` line instead of a time-of-day line. Set to `0` to disable diploma greetings entirely.
 
 Then reinstall:
 
