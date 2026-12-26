@@ -9,10 +9,21 @@ Built and tested against OpenCode **v2.6.7**.
 
 ## Screenshots
 
-| | Dark | Light |
-| --- | --- | --- |
-| Home | ![Home screen in dark mode](screenshots/dark-greeting.png) | ![Home screen in light mode](screenshots/light-greeting.png) |
-| Chat | ![Chat session in dark mode](screenshots/dark-chat.png) | ![Chat session in light mode](screenshots/light-chat.png) |
+![Home screen in dark mode](screenshots/dark-greeting.png)
+
+*Home screen in dark mode — centered greeting with the prompt pinned to the bottom.*
+
+![Home screen in light mode](screenshots/light-greeting.png)
+
+*Home screen in light mode — the same layout on the light palette, with matching terminal chrome.*
+
+![Chat session in dark mode](screenshots/dark-chat.png)
+
+*Chat session in dark mode — monochrome conversation, dimmed sidebar metadata, and session footer.*
+
+![Chat session in light mode](screenshots/light-chat.png)
+
+*Chat session in light mode — the same session view with inverted selection and focus colors.*
 
 ## What's included
 
