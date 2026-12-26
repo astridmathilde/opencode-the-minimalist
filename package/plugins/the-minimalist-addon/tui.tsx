@@ -281,6 +281,48 @@ function stripVerticalChrome(renderer: any) {
   }
 }
 
+function hexColor(color: any) {
+  const ints = typeof color?.toInts === "function" ? color.toInts() : [0, 0, 0]
+  return (
+    "#" +
+    ints
+      .slice(0, 3)
+      .map((value: number) =>
+        Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, "0"),
+      )
+      .join("")
+  )
+}
+
+// Keep the host terminal's window chrome (e.g. Ghostty's titlebar/tabs) on the same
+// background as the TUI. OpenTUI only paints cells, so without OSC 11 the terminal
+// keeps its own configured background and the titlebar looks lighter than the app.
+function syncTerminalBackground(context: Plugin.Context) {
+  let last = ""
+  const apply = () => {
+    const hex = hexColor(context.theme.background.base)
+    if (hex === last) return
+    last = hex
+    if (!process.stdout.isTTY) return
+    try {
+      process.stdout.write(`\x1b]11;${hex}\x1b\\`)
+    } catch {
+      // terminal may be tearing down
+    }
+  }
+  apply()
+  const timer = setInterval(apply, 100)
+  return () => {
+    clearInterval(timer)
+    if (!process.stdout.isTTY) return
+    try {
+      process.stdout.write("\x1b]111\x1b\\")
+    } catch {
+      // terminal may already be gone
+    }
+  }
+}
+
 function startHomePatcher(context: Plugin.Context) {
   const renderer: any = context.renderer
   const patchedPrompts = new WeakSet<object>()
@@ -440,6 +482,11 @@ export default Plugin.define({
       append: "prompt.footer",
       render: (props) => <SessionVersion context={context} sessionID={props.sessionID} />,
     })
-    return startHomePatcher(context)
+    const stopPatcher = startHomePatcher(context)
+    const stopBackground = syncTerminalBackground(context)
+    return () => {
+      stopPatcher()
+      stopBackground()
+    }
   },
 })

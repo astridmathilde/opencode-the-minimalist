@@ -11,6 +11,7 @@ Built and tested against OpenCode **v2.6.7**.
 
 ### Theme — The Minimalist
 - One uniform background per mode (dark `#1e222b`, light `#f2f4f7`) for page, tabs, prompt, dialogs, toasts.
+- Syncs the terminal background via OSC 11, so terminal window chrome (e.g. Ghostty's titlebar/tabs with `macos-titlebar-style = transparent` or `tabs`) matches the theme in both modes.
 - Monochrome ink palette: bright primary text, dimmer muted/faint secondary text.
 - Inverted selection/focus colors (white bg + dark text in dark mode; dark bg + light text in light mode).
 - Full `light` and `dark` hue scales, so system-appearance switching works live.
